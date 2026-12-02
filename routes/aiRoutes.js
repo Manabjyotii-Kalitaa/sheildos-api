@@ -1,5 +1,6 @@
 const express = require('express')
 const path = require('path')
+const OpenAI = require('openai')
 const verifyJWT = require('../middleware/verifyJWT.js')
 
 const router = express.Router()
@@ -27,6 +28,66 @@ const generateWithRetry = async (
         }
     }
     throw lastError
+}
+
+// Fallback handler using Groq + your existing MCP Server tools
+const generateWithGroqMcp = async (mcpClient, systemInstruction, userMessage) => {
+    const groq = new OpenAI({
+        apiKey: process.env.GROQ_API_KEY,
+        baseURL: 'https://api.groq.com/openai/v1',
+    })
+
+    const { tools: mcpTools } = await mcpClient.listTools()
+    const tools = mcpTools.map((t) => ({
+        type: 'function',
+        function: {
+            name: t.name,
+            description: t.description,
+            parameters: t.inputSchema || { type: 'object', properties: {} },
+        },
+    }))
+
+    const messages = [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: userMessage },
+    ]
+
+    // Allow up to 5 tool-calling turns (matches Gemini's automatic MCP loop)
+    for (let turn = 0; turn < 5; turn++) {
+        const completion = await groq.chat.completions.create({
+            model: 'openai/gpt-oss-120b',
+            messages,
+            ...(tools.length ? { tools, tool_choice: 'auto' } : {}),
+        })
+
+        const assistantMsg = completion.choices[0].message
+
+        if (!assistantMsg.tool_calls?.length) {
+            return assistantMsg.content || 'Done.'
+        }
+
+        messages.push(assistantMsg)
+
+        for (const toolCall of assistantMsg.tool_calls) {
+            const args = JSON.parse(toolCall.function.arguments || '{}')
+            const toolResult = await mcpClient.callTool({
+                name: toolCall.function.name,
+                arguments: args,
+            })
+
+            const outputText = Array.isArray(toolResult.content)
+                ? toolResult.content.map((c) => c.text || JSON.stringify(c)).join('\n')
+                : JSON.stringify(toolResult.content)
+
+            messages.push({
+                role: 'tool',
+                tool_call_id: toolCall.id,
+                content: outputText,
+            })
+        }
+    }
+
+    return 'Done.'
 }
 
 router.post('/chat', async (req, res) => {
@@ -60,19 +121,35 @@ router.post('/chat', async (req, res) => {
 Current logged-in user: ${req.user} (Role: ${callerRole}).
 When calling create_task, always pass callerRole="${callerRole}". Keep answers concise and actionable.`
 
-        const response = await generateWithRetry(ai, {
-            contents: message,
-            config: {
-                systemInstruction,
-                tools: [mcpToTool(mcpClient)],
-            },
-        })
+        let replyText
+
+        try {
+            const response = await generateWithRetry(ai, {
+                contents: message,
+                config: {
+                    systemInstruction,
+                    tools: [mcpToTool(mcpClient)],
+                },
+            })
+            replyText = response.text || 'Done.'
+        } catch (geminiErr) {
+            const isRegionBlocked =
+                geminiErr?.message?.includes('User location is not supported') ||
+                geminiErr?.message?.includes('FAILED_PRECONDITION')
+
+            if (isRegionBlocked && process.env.GROQ_API_KEY) {
+                console.warn('[AI] Gemini region-blocked on this Render IP. Switching to Groq MCP fallback...')
+                replyText = await generateWithGroqMcp(mcpClient, systemInstruction, message)
+            } else {
+                throw geminiErr
+            }
+        }
 
         // Sync other open dashboard windows if Socket.IO is attached
         req.app.get('io')?.emit('invalidateTag', 'AssignedTask')
         req.app.get('io')?.emit('invalidateTag', 'Securityreport')
 
-        res.json({ reply: response.text || 'Done.' })
+        res.json({ reply: replyText })
     } catch (err) {
         // Log full technical error only in backend terminal
         console.error('MCP Chat Error:', err)
