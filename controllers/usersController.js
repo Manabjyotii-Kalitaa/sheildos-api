@@ -71,6 +71,18 @@ const updateUser = async (req, res) => {
         return res.status(400).json({ message: 'Security not found' })
     }
 
+    // Protect only the "Admin" account's username and password
+    if (user.username?.trim().toLowerCase() === 'admin') {
+        const isUsernameChanged = username.trim().toLowerCase() !== 'admin'
+        const isPasswordChanged = Boolean(password && password.trim().length > 0)
+
+        if (isUsernameChanged || isPasswordChanged) {
+            return res.status(403).json({
+                message: 'The Admin username and password cannot be changed'
+            })
+        }
+    }
+
     // Check for duplicate 
     const duplicate = await User.findOne({ username }).collation({ locale: 'en', strength: 2 }).lean().exec()
 
@@ -115,6 +127,12 @@ const deleteUser = async (req, res) => {
 
     if (!user) {
         return res.status(400).json({ message: 'Security not found' })
+    }
+
+    if (user.username?.trim().toLowerCase() === 'admin') {
+        return res.status(403).json({
+            message: 'The Admin account is protected and cannot be deleted'
+        })
     }
 
     const result = await user.deleteOne()
