@@ -28,6 +28,17 @@ const reportSchema = new mongoose.Schema(
             type: String,
             required: true,
             maxlength: [2000, 'Text cannot exceed 2000 characters']
+        },
+        images: [
+            {
+                url: { type: String, required: true },
+                public_id: { type: String, required: true }
+            }
+        ],
+        pdf: {
+            url: { type: String },
+            public_id: { type: String },
+            name: { type: String }
         }
     },
     {

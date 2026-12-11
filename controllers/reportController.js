@@ -1,5 +1,6 @@
 const User = require('../models/User.js')
 const SecurityReport = require('../models/Securityreport.js')
+const { uploadToCloudinary, cloudinary } = require('../middleware/uploadMiddleware.js')
 
 // @desc Get all notes 
 // @route GET /notes
@@ -36,15 +37,40 @@ const createNewReport = async (req, res) => {
         return res.status(400).json({ message: 'All fields are required' })
     }
 
-    // Check for duplicate title
-    // const duplicate = await AssignedTask.findOne({ title }).collation({ locale: 'en', strength: 2 }).lean().exec()
+    // 1. Upload up to 2 images to Cloudinary (if attached)
+    const uploadedImages = []
+    if (req.files?.images) {
+        for (const file of req.files.images.slice(0, 2)) {
+            const result = await uploadToCloudinary(file.buffer, 'shieldos/reports', 'image')
+            uploadedImages.push({
+                url: result.secure_url,
+                public_id: result.public_id
+            })
+        }
+    }
 
-    // if (duplicate) {
-    //     return res.status(409).json({ message: 'Duplicate note title' })
-    // }
+    // 2. Upload 1 PDF to Cloudinary (if attached)
+    let uploadedPdf = null
+    if (req.files?.pdf?.[0]) {
+        const pdfFile = req.files.pdf[0]
+        const result = await uploadToCloudinary(pdfFile.buffer, 'shieldos/reports', 'raw')
+        uploadedPdf = {
+            url: result.secure_url,
+            public_id: result.public_id,
+            name: pdfFile.originalname
+        }
+    }
+
+    // 3. Save text + uploaded file URLs together in MongoDB
+    const securityReport = await SecurityReport.create({
+        user,
+        title,
+        text,
+        images: uploadedImages,
+        pdf: uploadedPdf
+    })
 
     // Create and store the new user 
-    const securityReport = await SecurityReport.create({ user, title, text })
 
     if (securityReport) { // Created 
         return res.status(201).json({ message: 'New report created' })
@@ -106,6 +132,20 @@ const deleteReport = async (req, res) => {
 
     if (!securityReport) {
         return res.status(400).json({ message: 'report not found' })
+    }
+
+    // Clean up attached images from Cloudinary
+    if (securityReport.images?.length > 0) {
+        for (const img of securityReport.images) {
+            if (img.public_id) {
+                await cloudinary.uploader.destroy(img.public_id)
+            }
+        }
+    }
+
+    // Clean up attached PDF from Cloudinary
+    if (securityReport.pdf?.public_id) {
+        await cloudinary.uploader.destroy(securityReport.pdf.public_id, { resource_type: 'raw' })
     }
 
     const result = await securityReport.deleteOne()

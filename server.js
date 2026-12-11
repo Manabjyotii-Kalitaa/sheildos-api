@@ -31,6 +31,7 @@ app.use('/auth', require('./routes/authRoutes.js'))
 app.use('/securities', require('./routes/userRoutes.js'))
 app.use('/tasks', require('./routes/assignedtaskRoutes.js'))
 app.use('/reports', require('./routes/reportRoutes.js'))
+app.use('/sop', require('./routes/sopRoutes'))
 
 app.all(/(.*)/, (req, res) => {
     res.status(404)
